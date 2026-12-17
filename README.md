@@ -1,169 +1,129 @@
-# Agenda de consultas | Desafio Lacrei Saúde
+<p align="center">
+  <img src="docs/assets/banner.png" alt="Agenda Lacrei (v2): API REST em Django 5.2 + DRF, OpenAPI com drf-spectacular, middleware de observabilidade e PostgreSQL 17" width="100%" />
+</p>
 
-API em Django 5.2 e Django REST Framework para cadastrar profissionais de saúde e gerenciar consultas. Para ver a agenda de uma pessoa, use `GET /consultas/?profissional=1` com o ID do cadastro.
+<p align="center">
+  <a href="https://github.com/Domingsss/projeto-lacreo/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/Domingsss/projeto-lacreo/ci.yml?branch=main&style=flat-square&label=ci&labelColor=1B2632"></a>
+  <img alt="Python 3.12+" src="https://img.shields.io/badge/Python-3.12%2B-3767A8?style=flat-square&labelColor=1B2632&logo=python&logoColor=white">
+  <img alt="Django + DRF" src="https://img.shields.io/badge/Django_5.2-DRF_%2B_OpenAPI-2F8A5B?style=flat-square&labelColor=1B2632&logo=django&logoColor=white">
+  <img alt="PostgreSQL 17" src="https://img.shields.io/badge/DB-PostgreSQL_17-5A4BD1?style=flat-square&labelColor=1B2632&logo=postgresql&logoColor=white">
+  <img alt="Docker" src="https://img.shields.io/badge/Docker-Compose-8A6A3F?style=flat-square&labelColor=1B2632&logo=docker&logoColor=white">
+</p>
 
-A API pressupõe uma equipe com acesso à mesma agenda. Cada pessoa usa um token próprio e pode editar todos os registros. Use dados fictícios para testar.
+**API REST de agendamento médico com OpenAPI e observabilidade**: gerencie profissionais de saúde e consultas sobre **Django 5.2 + DRF** e **PostgreSQL 17**, com proteção contra exclusão de histórico (`409 Conflict`), middleware de latência (`access_log`) com `Cache-Control: no-store`, schema OpenAPI autenticado (`/schema/`) e CI automatizado com Ruff, migrations e cobertura mínima de 70%.
 
-Para avaliar o banco, suba os containers e siga [Teste do PostgreSQL](#teste-do-postgresql).
+```mermaid
+flowchart LR
+    Client["Cliente HTTP"] -->|Token Auth / JSON| Gunicorn["Gunicorn (2 workers)"]
+    Gunicorn --> MW["Middleware (access_log + no-store)"]
+    MW --> Views["ViewSets + Serializers (DRF)"]
+    MW --> Schema["OpenAPI (/schema/)"]
+    Views -->|ORM Parametrizado| DB[("PostgreSQL 17")]
+```
+
+<p align="center"><sub>Visão simplificada da arquitetura. Detalhes de segurança, observabilidade e decisões em <a href="#arquitetura-e-decisões">Arquitetura e Decisões</a>.</sub></p>
 
 ## Como rodar
 
-Escolha Docker ou instalação local. Nos dois casos, comece criando o `.env` na raiz do projeto. Este comando usa Bash e OpenSSL e preserva o arquivo se ele já existir.
+### 1. Com Docker Compose (recomendado)
 
-```bash
-if [ ! -e .env ]; then
-  (umask 077
-   sed -e "s/^DJANGO_SECRET_KEY=.*/DJANGO_SECRET_KEY=$(openssl rand -hex 48)/" \
-       -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 32)/" \
-       .env.example > .env)
-fi
-```
+Copie `.env.example` para `.env`, defina `POSTGRES_PASSWORD` e gere uma `DJANGO_SECRET_KEY` (`python -c "import secrets; print(secrets.token_urlsafe(50))"`).
 
-O Django lê o arquivo automaticamente. Variáveis do ambiente têm prioridade. Ajuste ALLOWED_HOSTS e CORS_ALLOWED_ORIGINS com listas separadas por vírgulas, sem espaços. Para bloquear acessos entre origens pelo navegador, deixe a lista de origens vazia.
-
-### Com Docker Compose v2
-
-```bash
+```sh
+git clone https://github.com/Domingsss/projeto-lacreo && cd projeto-lacreo
+cp .env.example .env
 docker compose up -d --build
-docker compose logs -f api
-# Após o Gunicorn iniciar, saia dos logs com Ctrl+C
 ```
 
-Para testar apenas o banco, pule a criação de usuário. Para fazer requisições manuais à API, crie um usuário e gere o token.
+Crie um superusuário e emita o token de acesso:
 
-```bash
+```sh
 docker compose exec api python manage.py createsuperuser
 docker compose exec api python manage.py drf_create_token NOME_DO_USUARIO
 ```
 
-Substitua NOME_DO_USUARIO pelo login criado. O Compose usa Python 3.13 e PostgreSQL 17, aguarda o banco, aplica migrações e expõe a API em http://127.0.0.1:8000. O banco fica na rede interna. Use `docker compose down` para parar preservando o volume. Alterar a senha no arquivo após a inicialização exige sincronizar o papel no banco.
+A API sobe em `http://localhost:8000/` após o *healthcheck* do PostgreSQL 17 e a aplicação automática das migrations (`migrate --noinput`).
 
-### Teste do PostgreSQL
+### 2. Localmente (Python 3.12+ e Poetry)
 
-Depois que o Gunicorn iniciar, execute na raiz do projeto. O cliente `psql` já vem no container do banco. Os comandos usam o banco e o usuário padrão do `.env.example`. Se o Docker exigir permissão no Linux, use `sudo docker compose`.
+Suba apenas o banco (`docker compose up -d db`), configure as variáveis do `.env` e execute:
 
-```bash
-docker compose exec -T db psql -X -U agenda -d agenda < scripts/testar_banco.sql
-```
-
-O [script SQL](scripts/testar_banco.sql) mostra a versão do PostgreSQL, insere dois registros fictícios e consulta as tabelas com `JOIN`. Procure uma linha com **Alex Teste** e a consulta de **01/03/2027 às 10h**. O `ROLLBACK` final desfaz as inserções. A sequência dos IDs avança, então use os IDs retornados pela API nos exemplos abaixo.
-
-Para testar também o CRUD pela API, rode a suíte do Django. Ela cria um banco de teste separado e o remove ao terminar.
-
-```bash
-docker compose exec -T api python manage.py test
-```
-
-Para conferir um agendamento feito pela API, abra o banco com `docker compose exec db psql -U agenda -d agenda`. Cole a consulta abaixo e informe o ID da consulta quando solicitado. Saia com `\q`.
-
-```sql
-\prompt 'ID da consulta: ' consulta_id
-SELECT c.id, c.data AT TIME ZONE 'America/Sao_Paulo' AS horario_local,
-       p.id AS profissional_id, p.nome_social
-FROM agenda_consulta c
-JOIN agenda_profissional p ON p.id = c.profissional_id
-WHERE c.id = :'consulta_id';
-```
-
-### Sem Docker
-
-Use Python 3.12 ou 3.13, Poetry 2.2.1 e PostgreSQL local. Com o serviço ativo, crie o papel e o banco uma vez. No Linux com autenticação local do administrador, execute os comandos abaixo e informe a senha de POSTGRES_PASSWORD no prompt. A permissão de criar bancos serve aos testes locais.
-
-```bash
-sudo -u postgres createuser --pwprompt --createdb agenda
-sudo -u postgres createdb --owner=agenda agenda
+```sh
 poetry install
 poetry run python manage.py migrate
-poetry run python manage.py createsuperuser
-poetry run python manage.py drf_create_token NOME_DO_USUARIO
 poetry run python manage.py runserver
 ```
 
-Use apenas um servidor por vez na porta 8000. Para uma demonstração sem PostgreSQL, exporte `USE_SQLITE=1` antes dos comandos Poetry. Cada banco tem usuários próprios.
+### Testes, Lint e Cobertura
 
-## Primeiro agendamento
-
-Use a barra final e envie JSON. O token é exibido na criação. Guarde-o em local seguro. Para substituir um token, execute novamente o comando com `-r`. O superusuário simplifica o primeiro teste. Para operação diária use contas comuns.
-
-```bash
-read -rsp 'Token: ' TOKEN
-BASE=http://127.0.0.1:8000
-api() {
-  curl -sS -H "Authorization: Token $TOKEN" -H 'Content-Type: application/json' "$@"
-}
-api "$BASE/profissionais/" -d '{"nome_social":"Alex","profissao":"Psicologia","endereco":"Rua A, 10","contato":"alex@example.org"}'
-# Substitua 1 pelo id recebido
-api "$BASE/consultas/" -d '{"data":"2027-03-01T10:00:00-03:00","profissional":1}'
-api "$BASE/consultas/?profissional=1"
-api "$BASE/schema/" > /tmp/agenda-openapi.json
-unset TOKEN
-```
-
-Importe o JSON OpenAPI gerado pelo drf-spectacular no Postman ou Swagger Editor local.
-
-| Caminho | Métodos | Resultado |
-| --- | --- | --- |
-| /profissionais/ | GET, POST | Lista paginada ou cadastro |
-| /profissionais/{id}/ | GET, PUT, PATCH, DELETE | Consulta, substituição, edição parcial ou exclusão |
-| /consultas/ | GET, POST | Lista paginada ou agendamento |
-| /consultas/?profissional=1 | GET | Consultas do profissional em ordem cronológica |
-| /consultas/{id}/ | GET, PUT, PATCH, DELETE | Detalhe, substituição, edição parcial ou exclusão |
-| /schema/ | GET | Contrato OpenAPI autenticado |
-
-As listas trazem até 50 registros em `results`. Para avançar, siga o link em `next`. A criação retorna `201`, a leitura e a edição retornam `200` e a exclusão retorna `204` sem corpo.
-
-Se a API responder com `400`, confira o campo indicado no JSON. O código `401` indica problema com o token e `404` indica que a rota ou o registro não existe.
-
-## Regras da agenda
-
-**Exclusão de profissionais.** Se Alex tiver uma consulta marcada, tentar excluir seu cadastro retorna `409`. A chave estrangeira usa `PROTECT` para preservar a consulta. Para transferi-la, envie `PATCH /consultas/1/` com `{"profissional": 2}`, usando os IDs correspondentes. A proteção vale também para consultas passadas.
-
-**Horários.** A API recebe data e hora em ISO 8601. Se você omitir o fuso, ela assume `America/Sao_Paulo`. Como o desafio não define duração nem regras de encaixe, é possível marcar duas consultas no mesmo horário. O índice por profissional e data acompanha a busca mais comum da agenda.
-
-**Cadastro.** Os quatro campos são obrigatórios. O contato aceita e-mail ou telefone com 10 a 15 dígitos. Por exemplo, `(11) 90000-0000` fica salvo como `11900000000`. O serializer remove espaços nas pontas, normaliza Unicode e rejeita caracteres de controle, `<` e `>`. O ORM do Django parametriza as consultas ao banco.
-
-## Cuidados com os dados
-
-O log de acesso guarda método, nome da rota, status e duração. Um teste envia um e-mail fictício no filtro e confere se o log omite o e-mail e o token.
-
-Os tokens do DRF ficam no banco e não expiram sozinhos. Antes de usar dados reais, a equipe precisa definir quem pode consultar e alterar cada agenda, como revogar acessos e por quanto tempo manter registros e backups. Também precisa configurar HTTPS, limitar requisições no proxy e revisar o que a infraestrutura registra.
-
-## Testes e CI
-
-```bash
-poetry run ruff check .
-poetry run ruff format --check .
+```sh
+poetry run ruff check . && poetry run ruff format --check .
 poetry run python manage.py makemigrations --check --dry-run
 poetry run coverage run manage.py test
 poetry run coverage report -m
-poetry run python manage.py spectacular --validate --file /tmp/agenda.yml
 ```
 
-Para testar sem PostgreSQL, execute `export USE_SQLITE=1` antes dos comandos. Para voltar ao PostgreSQL, use `unset USE_SQLITE`.
+## Como usar
 
-A suíte usa `APITestCase`. Para rodar só os testes de remarcação, filtro e demais operações de consultas, use `poetry run python manage.py test agenda.tests.ConsultaTests`.
+Envie `Authorization: Token SEU_TOKEN` e `Content-Type: application/json` nas requisições.
 
-A cada push ou pull request, o [GitHub Actions](.github/workflows/ci.yml) roda o Ruff, verifica migrações, executa os testes no PostgreSQL 17 e constrói a imagem Docker. A cobertura mínima é de 70% sobre `agenda` e `config`, sem contar testes, migrações e a entrada WSGI.
+| Recurso | Coleção (`GET`, `POST`) | Detalhe (`GET`, `PUT`, `PATCH`, `DELETE`) | Regra / Observação |
+|---|---|---|---|
+| **Profissional** | `/profissionais/` | `/profissionais/{id}/` | Retorna `409 Conflict` se houver consultas vinculadas |
+| **Consulta** | `/consultas/` | `/consultas/{id}/` | Filtra por `?profissional={id}` (valida inteiro 64-bit positivo) |
+| **OpenAPI Schema** | `GET /schema/` | — | Entrega o schema OpenAPI JSON (`drf-spectacular`) autenticado |
 
-## Deploy e rollback propostos
+**1. Cadastrar profissional:**
 
-O pipeline termina no build. Para publicar a API, a proposta é manter duas versões disponíveis durante a troca (blue/green).
+```json
+{
+  "nome_social": "Dani",
+  "profissao": "Psicóloga",
+  "endereco": "Rua A, 12",
+  "contato": "agenda@example.org"
+}
+```
 
-1. Depois da aprovação na `main`, publicar a imagem com o SHA do commit e testar o CRUD em staging com dados fictícios. Staging e produção teriam bancos e segredos separados.
-2. Em produção, fazer backup e subir a mesma imagem validada em staging, mantendo a versão anterior no ar. Rodar as migrações uma única vez. Se um campo precisar mudar de nome, por exemplo, manter a coluna antiga enquanto houver chance de voltar à versão anterior.
-3. Conferir se `GET /consultas/` retorna `200` com token e `401` sem ele. Só então direcionar o tráfego à nova versão.
-4. Se aumentarem os erros 5xx ou o tempo de resposta, apontar o balanceador de volta para a versão anterior e repetir os testes. Manter o banco atual para preservar consultas criadas durante a troca.
+**2. Agendar consulta:**
 
-## Como integrar o Asaas
+```json
+{
+  "data": "2027-01-10T14:00:00-03:00",
+  "profissional": 1
+}
+```
 
-Uma falha de rede pode ocorrer depois que o provedor já criou uma cobrança. Repetir o pedido de imediato poderia cobrar duas vezes pela mesma consulta.
+Para consultar a agenda do profissional: `GET /consultas/?profissional=1`.
 
-A proposta é gravar o agendamento e uma cobrança pendente na mesma transação. Um processo em segundo plano enviaria o valor e a divisão entre plataforma e profissional. Se a resposta demorar demais, ele buscaria a cobrança pela referência única antes de tentar novamente.
+## Arquitetura e Decisões
 
-O pagamento só seria confirmado após validar a origem do webhook e conferir o valor. Eventos repetidos seriam ignorados. O primeiro teste em sandbox seria simular a perda da resposta e verificar se existe apenas uma cobrança. O cadastro financeiro e os percentuais de divisão ainda precisam ser definidos.
+| Responsabilidade | Como funciona | Onde está |
+|---|---|---|
+| **Observabilidade e Cache** | Middleware `access_log` registra `metodo`, `rota`, `status` e latência em `ms` (sem vazar tokens ou corpo) e força `Cache-Control: no-store` | [`config/middleware.py`](config/middleware.py) |
+| **Integridade referencial** | Exclusão de profissional com consultas disparam `ProtectedError`, convertida na exceção customizada `ProfissionalComConsultas` (`409 Conflict`) | [`agenda/models.py`](agenda/models.py), [`agenda/views.py`](agenda/views.py) |
+| **Validação de filtros** | Query param `?profissional=` valida estritamente inteiro decimal positivo de 64 bits (`0 < id < 2^63`) antes de consultar o ORM | [`agenda/views.py`](agenda/views.py) |
+| **Contrato OpenAPI** | Schema gerado automaticamente via `drf-spectacular` com parâmetros documentados e acesso protegido por `IsAuthenticated` | [`config/urls.py`](config/urls.py), [`agenda/views.py`](agenda/views.py) |
+| **Erros HTTP padronizados** | Handlers JSON uniformes para `400`, `403`, `404` e `500` | [`config/urls.py`](config/urls.py) |
+| **Containerização e CI** | Docker Compose com PostgreSQL 17 + Gunicorn (2 workers); CI valida `ruff check/format`, migrations pendentes, testes com Postgres 17, cobertura `>= 70%` e `docker build` | [`compose.yaml`](compose.yaml), [`.github/workflows/ci.yml`](.github/workflows/ci.yml) |
 
-## Uso de IA e Refatoração
+## Estrutura do repositório
 
-O Codex gerou a implementação inicial, os testes, a configuração e o README e participou da revisão. A primeira suíte juntava várias operações em um teste. Se a criação falhasse, a edição e a exclusão ficavam sem verificação. A refatoração separou esses cenários e acrescentou testes para a privacidade dos logs e o tratamento de erros internos.
-
-Outra correção alinhou a ordenação dos modelos com a migração inicial após um ajuste sugerido pelo Ruff. A verificação com `makemigrations --check` passou.
+```text
+.
+├── agenda/
+│   ├── models.py               # Profissional e Consulta (on_delete=PROTECT)
+│   ├── serializers.py          # Serializers e regras de validação
+│   ├── views.py                # ViewSets, filtro 64-bit e tratamento 409
+│   ├── tests.py                # Testes automatizados da API
+│   └── migrations/             # Migrations PostgreSQL
+├── config/
+│   ├── middleware.py           # access_log (ms) + Cache-Control: no-store
+│   ├── settings.py             # Django, DRF, CORS, Spectacular e Postgres 17
+│   ├── urls.py                 # /profissionais/, /consultas/, /schema/ e handlers JSON
+│   └── wsgi.py                 # Entrypoint Gunicorn
+├── scripts/testar_banco.sql    # Script auxiliar de validação no banco
+├── .github/workflows/ci.yml    # CI (Ruff, migrations, coverage >= 70%, Docker)
+├── compose.yaml                # PostgreSQL 17 + Gunicorn (2 workers)
+├── Dockerfile                  # Imagem de produção
+└── pyproject.toml              # Poetry, Ruff e gate de cobertura (fail_under = 70)
+```
