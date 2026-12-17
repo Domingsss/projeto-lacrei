@@ -1,0 +1,31 @@
+[tool.poetry]
+name = "agenda-lacrei"
+version = "0.1.0"
+package-mode = false
+
+[tool.poetry.dependencies]
+python = ">=3.12,<3.14"
+django = "~5.2"
+djangorestframework = "^3.16"
+django-cors-headers = "^4.7"
+psycopg = {extras=["binary"], version="^3.2"}
+gunicorn = ">=23,<27"
+drf-spectacular = "^0.29"
+python-dotenv = "^1.1"
+
+[tool.poetry.group.dev.dependencies]
+ruff = ">=0.12,<1"
+coverage = "^7.9"
+
+[tool.coverage.run]
+source = ["agenda","config"]
+omit = ["*/tests.py","*/migrations/*","config/wsgi.py"]
+
+[tool.coverage.report]
+fail_under = 70
+
+[tool.ruff.lint]
+extend-select = ["I"]
+
+[tool.ruff.lint.per-file-ignores]
+"*/migrations/*.py" = ["RUF012"]

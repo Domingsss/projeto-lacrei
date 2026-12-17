@@ -1,0 +1,32 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: agenda
+          POSTGRES_DB: agenda
+          POSTGRES_PASSWORD: ${{ github.run_id }}
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U agenda" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      POSTGRES_PASSWORD: ${{ github.run_id }}
+      DJANGO_SECRET_KEY: ${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install poetry==2.2.1
+      - run: poetry install --no-interaction
+      - run: poetry run ruff check . && poetry run ruff format --check .
+      - run: poetry run python manage.py makemigrations --check --dry-run
+      - run: poetry run coverage run manage.py test
+      - run: poetry run coverage report -m
+      - run: docker build -t agenda:${{ github.sha }} .
